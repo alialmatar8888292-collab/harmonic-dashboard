@@ -1,5 +1,6 @@
 """
 Scott Carney Scanner - Clean chart + no duplicate Telegram alerts
++ Sector ETFs + PLTR + SPCX
 """
 import streamlit as st
 import yfinance as yf
@@ -11,7 +12,12 @@ import plotly.graph_objects as go
 import requests
 import hashlib
 
-DEFAULT_TICKERS = ["SPY", "QQQ", "SPCX", "AAPL", "MSFT", "AMZN", "NVDA", "META", "TSLA"]
+# Indices + Mag7 (no GOOGL) + PLTR + SPCX + Sector ETFs
+DEFAULT_TICKERS = [
+    "SPY", "QQQ", "SPCX", "PLTR",
+    "AAPL", "MSFT", "AMZN", "NVDA", "META", "TSLA",
+    "XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLU", "XLB", "XLC", "XLRE",
+]
 TIMEFRAMES = {
     "5m": ("5m", "5d"),
     "15m": ("15m", "10d"),
@@ -129,7 +135,6 @@ def simple_volume_profile(df, bins=20):
     except: return {"poc": None}
 
 def make_chart(df, ticker, patterns, vp, tf_label=""):
-    """Clean chart: candles + XABCD + PRZ only. No reversal label clutter."""
     fig = go.Figure()
     fig.add_trace(go.Candlestick(
         x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
@@ -160,7 +165,6 @@ def make_chart(df, ticker, patterns, vp, tf_label=""):
             line=dict(color=color, width=4), showlegend=False, hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=[xs[-1], d_time], y=[ys[-1], d_price], mode="lines",
             line=dict(color=color, width=3, dash="dash"), showlegend=False, hoverinfo="skip"))
-        # Labels only X A B C D — large, alternating side
         for i, (lab, t, pr) in enumerate(pts + [("D", d_time, d_price)]):
             fig.add_trace(go.Scatter(
                 x=[t], y=[pr], mode="markers+text",
@@ -186,7 +190,6 @@ def make_chart(df, ticker, patterns, vp, tf_label=""):
                       annotation_position="bottom left",
                       annotation_font=dict(size=11, color="#FFD600"))
 
-    # Zoom around pattern for non-daily; full range for Daily
     if tf_label != "Daily" and pts:
         times = [t[1] for t in pts] + [d_time]
         prices = [t[2] for t in pts] + [d_price, float(p["current"])]
@@ -215,14 +218,14 @@ def make_chart(df, ticker, patterns, vp, tf_label=""):
 
 st.set_page_config(page_title="Harmonic Clean", page_icon="🎯", layout="wide")
 st.title("🎯 Scott Carney Harmonic Scanner")
-st.caption("شارت نظيف · تنبيه تيليجرام واحد بدون تكرار")
+st.caption("مؤشرات + قطاعات + PLTR + SPCX · شارت نظيف · تنبيه بدون تكرار")
 
 if "last_alert_fp" not in st.session_state:
     st.session_state.last_alert_fp = None
 
 with st.sidebar:
     st.header("⚙️ الإعدادات")
-    custom = st.text_area("الرموز", value=",".join(DEFAULT_TICKERS), height=80)
+    custom = st.text_area("الرموز", value=",".join(DEFAULT_TICKERS), height=120)
     tickers = [t.strip().upper() for t in custom.split(",") if t.strip()]
     selected_tfs = st.multiselect("الفواصل", list(TIMEFRAMES.keys()), default=["Daily", "4H", "1H"])
     if not selected_tfs: selected_tfs = ["Daily", "4H", "1H"]
@@ -280,7 +283,6 @@ c2.metric("أعلى اكتمال", f"{max((s['completion'] for s in all_signals)
 c3.metric("الفواصل", len(selected_tfs))
 c4.metric("التحديث", datetime.now().strftime("%H:%M"))
 
-# Telegram: one message, no repeat for same set
 if alert_on and tg_token and tg_chat:
     strong = [s for s in all_signals if s["completion"] >= alert_th]
     if strong:
