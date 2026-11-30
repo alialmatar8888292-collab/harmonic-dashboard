@@ -1,5 +1,5 @@
 """
-Scott Carney Scanner - Chart clarity focus
+Scott Carney Scanner - 6mo Daily chart + reversal candles
 """
 import streamlit as st
 import yfinance as yf
@@ -12,8 +12,11 @@ import requests
 
 DEFAULT_TICKERS = ["SPY", "QQQ", "SPCX", "AAPL", "MSFT", "AMZN", "NVDA", "META", "TSLA"]
 TIMEFRAMES = {
-    "5m": ("5m", "5d"), "15m": ("15m", "10d"),
-    "1H": ("1h", "1mo"), "4H": ("4h", "3mo"), "Daily": ("1d", "1y")
+    "5m": ("5m", "5d"),
+    "15m": ("15m", "10d"),
+    "1H": ("1h", "1mo"),
+    "4H": ("4h", "3mo"),
+    "Daily": ("1d", "6mo"),
 }
 PATTERN_DEFS = {
     "Gartley":   {"AB_XA": (0.55, 0.70), "BC_AB": (0.35, 0.95), "AD_XA": (0.75, 0.85)},
@@ -120,137 +123,117 @@ def simple_volume_profile(df, bins=20):
         return {"poc": round(float(poc), 2)}
     except: return {"poc": None}
 
-def make_chart(df, ticker, patterns, vp, tf_label=""):
-    fig = go.Figure()
+def detect_reversal_candles(df, lookback=40):
+    if len(df) < 5: return []
+    out = []
+    tail = df.tail(lookback)
+    o = tail["Open"].values; h = tail["High"].values; l = tail["Low"].values; c = tail["Close"].values
+    idx = tail.index
+    for i in range(1, len(tail)):
+        body = abs(c[i] - o[i]); rng = h[i] - l[i]
+        if rng < 1e-9: continue
+        upper = h[i] - max(o[i], c[i]); lower = min(o[i], c[i]) - l[i]
+        if lower >= 2 * body and upper <= body * 0.5 and c[i] >= o[i]:
+            out.append({"name": "Hammer", "time": idx[i], "price": float(l[i]), "kind": "bull"})
+        if upper >= 2 * body and lower <= body * 0.5 and c[i] <= o[i]:
+            out.append({"name": "ShootingStar", "time": idx[i], "price": float(h[i]), "kind": "bear"})
+        if body / rng < 0.12:
+            out.append({"name": "Doji", "time": idx[i], "price": float(c[i]), "kind": "neutral"})
+        if c[i-1] < o[i-1] and c[i] > o[i] and c[i] >= o[i-1] and o[i] <= c[i-1]:
+            out.append({"name": "Engulf+", "time": idx[i], "price": float(c[i]), "kind": "bull"})
+        if c[i-1] > o[i-1] and c[i] < o[i] and c[i] <= o[i-1] and o[i] >= c[i-1]:
+            out.append({"name": "Engulf-", "time": idx[i], "price": float(c[i]), "kind": "bear"})
+    seen, uniq = set(), []
+    for r in reversed(out):
+        k = (str(r["time"]), r["name"])
+        if k not in seen:
+            seen.add(k); uniq.append(r)
+        if len(uniq) >= 8: break
+    return list(reversed(uniq))
 
-    # Clean candles
+def make_chart(df, ticker, patterns, vp, tf_label="", show_reversals=True):
+    fig = go.Figure()
     fig.add_trace(go.Candlestick(
         x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
         increasing_line_color="#26a69a", increasing_fillcolor="#26a69a",
         decreasing_line_color="#ef5350", decreasing_fillcolor="#ef5350",
         line=dict(width=1), whiskerwidth=0.8, name=""
     ))
-
     if not patterns:
-        fig.update_layout(height=580, template="plotly_dark", paper_bgcolor="#0B0E14",
+        fig.update_layout(height=600, template="plotly_dark", paper_bgcolor="#0B0E14",
                           plot_bgcolor="#0B0E14", xaxis_rangeslider_visible=False,
-                          margin=dict(l=10, r=10, t=45, b=10), showlegend=False)
+                          margin=dict(l=10, r=10, t=50, b=10), showlegend=False)
         return fig
-
     p = patterns[0]
     is_bull = p["direction"] == "Bullish"
     color = "#00E676" if is_bull else "#FF5252"
-
     pts = []
     for lab, tkey, pkey in [("X","X_time","X_price"), ("A","A_time","A_price"),
                              ("B","B_time","B_price"), ("C","C_time","C_price")]:
         if p.get(tkey) is not None and p.get(pkey) is not None:
             pts.append((lab, p[tkey], p[pkey]))
-
-    d_time = df.index[-1]
-    d_price = p["ideal_D"]
-
+    d_time, d_price = df.index[-1], p["ideal_D"]
     if len(pts) >= 3:
-        # Structure fill (light triangle-ish path)
-        fig.add_trace(go.Scatter(
-            x=[t[1] for t in pts] + [pts[0][1]],
-            y=[t[2] for t in pts] + [pts[0][2]],
-            mode="lines", fill="toself", fillcolor="rgba(0,230,118,0.06)" if is_bull else "rgba(255,82,82,0.06)",
-            line=dict(width=0), showlegend=False, hoverinfo="skip"
-        ))
-        # Main legs X-A-B-C
-        fig.add_trace(go.Scatter(
-            x=[t[1] for t in pts], y=[t[2] for t in pts],
-            mode="lines", line=dict(color=color, width=3.5), showlegend=False, hoverinfo="skip"
-        ))
-        # C to D dashed
-        fig.add_trace(go.Scatter(
-            x=[pts[-1][1], d_time], y=[pts[-1][2], d_price],
-            mode="lines", line=dict(color=color, width=2.5, dash="dash"), showlegend=False, hoverinfo="skip"
-        ))
-
-        # Points with staggered labels to reduce overlap
+        fig.add_trace(go.Scatter(x=[t[1] for t in pts], y=[t[2] for t in pts], mode="lines",
+            line=dict(color=color, width=3.5), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=[pts[-1][1], d_time], y=[pts[-1][2], d_price], mode="lines",
+            line=dict(color=color, width=2.5, dash="dash"), showlegend=False, hoverinfo="skip"))
         positions = ["top center", "bottom center", "top center", "bottom center", "top center"]
-        all_pts = pts + [("D", d_time, d_price)]
-        for i, (lab, t, pr) in enumerate(all_pts):
-            fig.add_trace(go.Scatter(
-                x=[t], y=[pr], mode="markers+text",
-                marker=dict(
-                    size=18 if lab == "D" else 14,
-                    color=color,
-                    symbol="diamond" if lab == "D" else "circle",
-                    line=dict(width=2.5, color="#FFFFFF")
-                ),
-                text=[f"{lab}"],
-                textposition=positions[i % len(positions)],
-                textfont=dict(size=15, color="#FFFFFF", family="Arial Black"),
-                showlegend=False,
-                hovertemplate=f"<b>{lab}</b><br>{pr}<extra></extra>"
-            ))
-
-    # PRZ line only (clean)
-    fig.add_hline(
-        y=d_price, line_color=color, line_width=2.5, line_dash="solid",
-        annotation_text=f"PRZ {d_price}",
-        annotation_position="top right",
-        annotation_font=dict(size=13, color="#FFFFFF"),
-        annotation_bgcolor=color
-    )
-
+        for i, (lab, t, pr) in enumerate(pts + [("D", d_time, d_price)]):
+            fig.add_trace(go.Scatter(x=[t], y=[pr], mode="markers+text",
+                marker=dict(size=18 if lab=="D" else 14, color=color,
+                            symbol="diamond" if lab=="D" else "circle",
+                            line=dict(width=2.5, color="white")),
+                text=[lab], textposition=positions[i % len(positions)],
+                textfont=dict(size=14, color="white", family="Arial Black"), showlegend=False))
+    fig.add_hline(y=d_price, line_color=color, line_width=2.5,
+                  annotation_text=f"PRZ {d_price}", annotation_position="top right",
+                  annotation_font=dict(size=13, color="white"), annotation_bgcolor=color)
     if vp.get("poc"):
-        fig.add_hline(
-            y=vp["poc"], line_color="#FFD600", line_width=1.5, line_dash="dot",
-            annotation_text=f"POC {vp['poc']}",
-            annotation_position="bottom right",
-            annotation_font=dict(size=11, color="#FFD600")
-        )
-
-    # Tight zoom on pattern
-    if pts:
+        fig.add_hline(y=vp["poc"], line_color="#FFD600", line_width=1.5, line_dash="dot",
+                      annotation_text=f"POC {vp['poc']}", annotation_font=dict(size=11, color="#FFD600"))
+    if show_reversals:
+        for r in detect_reversal_candles(df, 50):
+            mcol = "#00E676" if r["kind"]=="bull" else ("#FF5252" if r["kind"]=="bear" else "#90CAF9")
+            sym = "triangle-up" if r["kind"]=="bull" else ("triangle-down" if r["kind"]=="bear" else "circle")
+            fig.add_trace(go.Scatter(x=[r["time"]], y=[r["price"]], mode="markers+text",
+                marker=dict(size=11, color=mcol, symbol=sym, line=dict(width=1, color="white")),
+                text=[r["name"]], textposition="top center", textfont=dict(size=9, color=mcol),
+                showlegend=False, hovertemplate=f"{r['name']}<extra></extra>"))
+    if tf_label != "Daily" and pts:
         times = [t[1] for t in pts] + [d_time]
         prices = [t[2] for t in pts] + [d_price, p["current"]]
         try:
             t0, t1 = min(times), max(times)
             span = t1 - t0
-            fig.update_xaxes(range=[t0 - span * 0.15, t1 + span * 0.2])
+            fig.update_xaxes(range=[t0 - span * 0.2, t1 + span * 0.25])
             lo, hi = min(prices), max(prices)
             pad = (hi - lo) * 0.12 if hi > lo else hi * 0.01
             fig.update_yaxes(range=[lo - pad, hi + pad])
         except: pass
-
     fig.update_layout(
-        title=dict(
-            text=f"{ticker}  ·  {tf_label}  ·  {p['pattern']} {dir_ar(p['direction'])}  ·  {p['completion']}%",
-            font=dict(size=16, color="#FFFFFF", family="Arial"), x=0.5, xanchor="center"
-        ),
-        height=580,
-        template="plotly_dark",
-        paper_bgcolor="#0B0E14",
-        plot_bgcolor="#0B0E14",
-        margin=dict(l=12, r=12, t=55, b=12),
-        xaxis_rangeslider_visible=False,
-        showlegend=False,
-        xaxis=dict(gridcolor="#1a1f2e", showgrid=True, zeroline=False),
-        yaxis=dict(gridcolor="#1a1f2e", showgrid=True, zeroline=False, side="right"),
-        font=dict(size=12, color="#B0BEC5"),
-        dragmode="pan"
+        title=dict(text=f"{ticker} · {tf_label} · {p['pattern']} {dir_ar(p['direction'])} · {p['completion']}%",
+                   font=dict(size=15, color="white"), x=0.5),
+        height=600, template="plotly_dark", paper_bgcolor="#0B0E14", plot_bgcolor="#0B0E14",
+        margin=dict(l=10, r=10, t=55, b=10), xaxis_rangeslider_visible=False, showlegend=False,
+        xaxis=dict(gridcolor="#1a1f2e"), yaxis=dict(gridcolor="#1a1f2e", side="right"), dragmode="pan"
     )
     return fig
 
-# ---------- UI ----------
 st.set_page_config(page_title="Harmonic Clear", page_icon="🎯", layout="wide")
 st.title("🎯 Scott Carney Harmonic Scanner")
-st.caption("رسم واضح للنموذج · صعود / هبوط")
+st.caption("شارت يومي ≈ 6 أشهر · شموع انعكاسية")
 
 with st.sidebar:
     st.header("⚙️ الإعدادات")
     custom = st.text_area("الرموز", value=",".join(DEFAULT_TICKERS), height=80)
     tickers = [t.strip().upper() for t in custom.split(",") if t.strip()]
-    selected_tfs = st.multiselect("الفواصل", list(TIMEFRAMES.keys()), default=["1H", "4H", "Daily"])
-    if not selected_tfs: selected_tfs = ["1H", "4H", "Daily"]
+    selected_tfs = st.multiselect("الفواصل", list(TIMEFRAMES.keys()), default=["Daily", "4H", "1H"])
+    if not selected_tfs: selected_tfs = ["Daily", "4H", "1H"]
     min_comp = st.slider("أقل اكتمال %", 30, 100, 50)
     min_qual = st.slider("أقل جودة", 40, 98, 60)
     max_dist = st.slider("أقصى بعد %", 0.5, 8.0, 5.0)
+    show_rev = st.checkbox("عرض الشموع الانعكاسية", True)
     st.markdown("---")
     st.subheader("🔔 تيليجرام")
     default_token, default_chat = "", ""
@@ -271,7 +254,6 @@ progress = st.progress(0)
 all_signals = []
 total = max(1, len(tickers) * len(selected_tfs))
 step = 0
-
 for ticker in tickers:
     for tf_label in selected_tfs:
         step += 1
@@ -293,9 +275,7 @@ for ticker in tickers:
                 p["vp_poc"] = vp.get("poc")
                 all_signals.append(p)
         progress.progress(step / total)
-
-status.empty()
-progress.empty()
+status.empty(); progress.empty()
 all_signals = sorted(all_signals, key=lambda x: (-x["completion"], -x["quality"]))
 
 c1, c2, c3, c4 = st.columns(4)
@@ -317,9 +297,8 @@ if alert_on and tg_token and tg_chat:
             st.error("❌ فشل إرسال تيليجرام")
 
 st.markdown("---")
-
 if not all_signals:
-    st.warning("لا توجد إشارات. خفّض الفلاتر أو استخدم 1H / 4H / Daily.")
+    st.warning("لا توجد إشارات. خفّض الفلاتر.")
 else:
     st.subheader("📋 الإشارات")
     st.dataframe(pd.DataFrame([{
@@ -332,37 +311,28 @@ else:
     sel = st.selectbox("اختر الرمز", sorted(set(s["ticker"] for s in all_signals)))
     if sel:
         sigs = [s for s in all_signals if s["ticker"] == sel]
-        best = sigs[0]
-        tf_label = best["timeframe"]
-        interval, period = TIMEFRAMES[tf_label]
+        daily = [s for s in sigs if s["timeframe"] == "Daily"]
+        best = daily[0] if daily else sigs[0]
+        chart_tf = st.radio("عرض الشارت على", ["Daily", best["timeframe"]], horizontal=True, index=0)
+        interval, period = TIMEFRAMES.get(chart_tf, TIMEFRAMES["Daily"])
         df = get_ohlcv(sel, interval, period)
         vp = simple_volume_profile(df.tail(150))
-
-        ymap = {"5m": "5m", "15m": "15m", "1H": "1h", "4H": "1h", "Daily": "1d"}
+        draw_pat = best if best["timeframe"] == chart_tf else (daily[0] if daily else best)
         st.markdown(
-            f'<a href="https://finance.yahoo.com/chart/{sel}?interval={ymap.get(tf_label,"1d")}" target="_blank" '
-            f'style="display:inline-block;padding:10px 16px;background:#6A1B9A;color:white;text-decoration:none;'
-            f'border-radius:8px;font-weight:bold;margin:4px 6px 12px 0;">📈 Yahoo</a>'
-            f'<a href="https://www.tradingview.com/chart/?symbol={sel}" target="_blank" '
-            f'style="display:inline-block;padding:10px 16px;background:#1E88E5;color:white;text-decoration:none;'
-            f'border-radius:8px;font-weight:bold;margin:4px 0 12px 0;">📊 TradingView</a>',
+            f'<a href="https://finance.yahoo.com/chart/{sel}?interval=1d" target="_blank" style="display:inline-block;padding:10px 16px;background:#6A1B9A;color:white;text-decoration:none;border-radius:8px;font-weight:bold;margin:4px 6px 12px 0;">📈 Yahoo</a>'
+            f'<a href="https://www.tradingview.com/chart/?symbol={sel}" target="_blank" style="display:inline-block;padding:10px 16px;background:#1E88E5;color:white;text-decoration:none;border-radius:8px;font-weight:bold;margin:4px 0 12px 0;">📊 TradingView</a>',
             unsafe_allow_html=True
         )
-
-        st.plotly_chart(make_chart(df, sel, [best], vp, tf_label), use_container_width=True)
-
+        st.plotly_chart(make_chart(df, sel, [draw_pat], vp, chart_tf, show_rev), use_container_width=True)
+        revs = detect_reversal_candles(df, 40)
+        if revs and show_rev:
+            st.markdown("#### آخر الشموع الانعكاسية")
+            st.table(pd.DataFrame([{"الشمعة": r["name"], "الوقت": str(r["time"]), "السعر": r["price"],
+                "النوع": "صعودي" if r["kind"]=="bull" else ("هبوطي" if r["kind"]=="bear" else "محايد")} for r in revs[-6:]]))
         st.markdown("#### نقاط النموذج")
         pts_tbl = []
-        if best.get("X_price") is not None:
-            pts_tbl.append({"النقطة": "X", "السعر": best["X_price"]})
-        pts_tbl += [
-            {"النقطة": "A", "السعر": best["A_price"]},
-            {"النقطة": "B", "السعر": best["B_price"]},
-            {"النقطة": "C", "السعر": best["C_price"]},
-            {"النقطة": "D (PRZ)", "السعر": best["ideal_D"]},
-        ]
+        if draw_pat.get("X_price") is not None:
+            pts_tbl.append({"النقطة": "X", "السعر": draw_pat["X_price"]})
+        pts_tbl += [{"النقطة": "A", "السعر": draw_pat["A_price"]}, {"النقطة": "B", "السعر": draw_pat["B_price"]},
+                    {"النقطة": "C", "السعر": draw_pat["C_price"]}, {"النقطة": "D (PRZ)", "السعر": draw_pat["ideal_D"]}]
         st.table(pd.DataFrame(pts_tbl))
-
-        for s in sigs[:3]:
-            e = "🟢 صعود" if s["direction"] == "Bullish" else "🔴 هبوط"
-            st.markdown(f"**{e}** · {s['timeframe']} · {s['pattern']} · اكتمال **{s['completion']}%** · PRZ `{s['ideal_D']}`")
