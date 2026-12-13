@@ -256,31 +256,33 @@ def simple_volume_profile(df, bins=20):
 
 def _base_layout(fig, title, rangebreaks):
     fig.update_xaxes(rangebreaks=rangebreaks, rangeslider_visible=False,
-                     showgrid=True, gridcolor="rgba(255,255,255,0.045)",
-                     linecolor=GRID, tickfont=dict(size=11, color=TXT))
-    fig.update_yaxes(gridcolor="rgba(255,255,255,0.09)", showgrid=True, side="right",
+                     showgrid=False, linecolor=GRID,
+                     tickfont=dict(size=10, color=TXT))
+    fig.update_yaxes(gridcolor="rgba(255,255,255,0.08)", showgrid=True, side="right",
                      zeroline=False, tickformat=",.2f",
-                     tickfont=dict(size=12, color="#FFFFFF"))
+                     tickfont=dict(size=11, color="#FFFFFF"))
     fig.update_layout(
-        title=dict(text=title, font=dict(size=16, color="#FFFFFF"), x=0.5, y=0.97),
-        height=650, template="plotly_dark", paper_bgcolor=BG, plot_bgcolor=BG,
-        margin=dict(l=10, r=72, t=58, b=34), showlegend=False,
+        title=dict(text=title, font=dict(size=15, color="#FFFFFF"), x=0.5, y=0.98),
+        height=600, template="plotly_dark", paper_bgcolor=BG, plot_bgcolor=BG,
+        margin=dict(l=6, r=58, t=46, b=30), showlegend=False,
         dragmode="pan", hovermode="x unified", font=dict(size=12))
 
 
 def make_chart(df, ticker, patterns, vp, tf_label=""):
-    """شارت نظيف: شموع + XABCD + منطقة PRZ + POC. بدون فراغات زمنية وبدون ازدحام نصوص."""
+    """شارت نظيف للجوال: شموع + XABCD + PRZ + مستويات، ببطاقات قصيرة لا تتداخل.
+    النصوص العربية تظهر في واجهة Streamlit حول الشارت، وداخل الشارت اختصارات فقط
+    (PRZ / SL / TP / POC) حتى لا تنعكس الكلمات أو تزدحم الشاشة."""
     intraday = tf_label != "Daily"
     rb = [dict(bounds=["sat", "mon"])]
     if intraday:
-        rb.append(dict(bounds=[16, 9.5], pattern="hour"))  # خارج جلسة نيويورك
+        rb.append(dict(bounds=[16, 9.5], pattern="hour"))
 
     fig = go.Figure()
     fig.add_trace(go.Candlestick(
         x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
-        increasing=dict(line=dict(color=UP_COLOR, width=1.9), fillcolor=UP_COLOR),
-        decreasing=dict(line=dict(color=DOWN_COLOR, width=1.9), fillcolor=DOWN_COLOR),
-        whiskerwidth=0.4, name=""
+        increasing=dict(line=dict(color=UP_COLOR, width=1.4), fillcolor=UP_COLOR),
+        decreasing=dict(line=dict(color=DOWN_COLOR, width=1.4), fillcolor=DOWN_COLOR),
+        whiskerwidth=0.3, name=""
     ))
     if not patterns:
         _base_layout(fig, f"{ticker} · {tf_label}", rb)
@@ -295,132 +297,109 @@ def make_chart(df, ticker, patterns, vp, tf_label=""):
             pts.append((lab, p[tkey], float(p[pkey])))
     d_time = df.index[-1]
     d_price = float(p["ideal_D"])
-
-    # أي النقاط قمم (تُكتب فوقها) وأيها قيعان (تُكتب تحتها)
     highs = {"A", "C", "D"} if p["direction"] == "Bearish" else {"X", "B"}
+    # إزاحات أفقية متعاكسة حتى لا تتداخل بطاقات النقاط المتقاربة مثل A وC
+    x_off = {"X": 0, "A": -26, "B": 26, "C": 26, "D": -26}
 
     if len(pts) >= 3:
         xs = [t[1] for t in pts]
         ys = [t[2] for t in pts]
-        # توهج خفيف خلف خط النموذج لتمييزه عن الشموع
-        fig.add_trace(go.Scatter(x=xs + [d_time], y=ys + [d_price], mode="lines",
-            line=dict(color=color, width=9), opacity=0.16,
-            showlegend=False, hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines",
-            line=dict(color=color, width=3.5), showlegend=False, hoverinfo="skip"))
+            line=dict(color=color, width=3), showlegend=False, hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=[xs[-1], d_time], y=[ys[-1], d_price], mode="lines",
-            line=dict(color=color, width=3.5, dash="dot"), showlegend=False, hoverinfo="skip"))
+            line=dict(color=color, width=3, dash="dot"), showlegend=False, hoverinfo="skip"))
 
         allp = pts + [("D", d_time, d_price)]
         fig.add_trace(go.Scatter(
             x=[t for _, t, _ in allp], y=[pr for _, _, pr in allp],
             mode="markers", text=[lab for lab, _, _ in allp],
-            marker=dict(size=14, color=color, line=dict(width=2.5, color="#FFFFFF")),
+            marker=dict(size=11, color=color, line=dict(width=2, color="#FFFFFF")),
             cliponaxis=False, showlegend=False,
             hovertemplate="<b>%{text}</b> %{y:.2f}<extra></extra>"))
+        # بطاقة حرف فقط لكل نقطة (السعر موجود في جدول النقاط تحت الشارت)
         for lab, t, pr in allp:
             fig.add_annotation(
-                x=t, y=pr, text=f"<b>{lab}</b> {pr:.2f}", showarrow=True,
+                x=t, y=pr, text=f"<b>{lab}</b>", showarrow=True,
                 arrowhead=0, arrowwidth=1, arrowcolor=color,
-                ax=0, ay=-34 if lab in highs else 34,
-                font=dict(size=13, color="#FFFFFF", family="Arial Black"),
-                bgcolor=color, bordercolor="#FFFFFF", borderwidth=1, borderpad=4)
+                ax=x_off.get(lab, 0), ay=-26 if lab in highs else 26,
+                font=dict(size=14, color="#FFFFFF", family="Arial Black"),
+                bgcolor=color, bordercolor="#FFFFFF", borderwidth=1, borderpad=3)
 
-        # نسب الأرجل على منتصف كل ضلع
+        # نسب الأرجل، صغيرة ومزاحة عن منتصف الضلع حتى لا تغطي الشموع
         P = {lab: pr for lab, _, pr in allp}
         T = {lab: t for lab, t, _ in allp}
         XA = abs(P["A"] - P["X"]) if "X" in P and "A" in P else 0
         AB = abs(P["B"] - P["A"]) if "A" in P and "B" in P else 0
         BC = abs(P["C"] - P["B"]) if "B" in P and "C" in P else 0
         legs = []
-        if XA and AB: legs.append(("A", "B", AB / XA, ""))
-        if AB and BC: legs.append(("B", "C", BC / AB, ""))
-        if XA and "X" in P: legs.append(("C", "D", abs(P["D"] - P["X"]) / XA, " XA"))
-        for a, b, ratio, suffix in legs:
+        if XA and AB: legs.append(("A", "B", AB / XA, "", -20, 0))
+        if AB and BC: legs.append(("B", "C", BC / AB, "", 20, 0))
+        if XA and "X" in P: legs.append(("C", "D", abs(P["D"] - P["X"]) / XA, " XA", 0, -20))
+        for a, b, ratio, suffix, xshift, yshift in legs:
             fig.add_annotation(
                 x=T[a] + (T[b] - T[a]) / 2, y=(P[a] + P[b]) / 2,
+                xshift=xshift, yshift=yshift,
                 text=f"{ratio:.3f}{suffix}", showarrow=False,
-                font=dict(size=12, color="#FFD166", family="Arial Black"),
-                bgcolor="rgba(13,15,22,0.92)", bordercolor="#FFD166",
-                borderwidth=1, borderpad=4)
+                font=dict(size=10, color="#FFD166"),
+                bgcolor="rgba(13,15,22,0.88)", borderpad=2)
 
-    # PRZ كمنطقة كاملة واضحة، والنص على اليمين خارج الشموع
+    # بطاقات المستويات كلها على اليسار وباختصارات قصيرة، بعيداً عن نقطة D والأسعار يميناً
+    def level_label(y, text, bg, font_color="#FFFFFF"):
+        fig.add_annotation(xref="paper", x=0.005, y=y, xanchor="left", yanchor="middle",
+                           text=text, showarrow=False,
+                           font=dict(size=11, color=font_color, family="Arial Black"),
+                           bgcolor=bg, borderpad=3)
+
     prz_low = float(p.get("prz_low") or d_price * 0.9975)
     prz_high = float(p.get("prz_high") or d_price * 1.0025)
-    prz_fill = "rgba(0,230,118,0.16)" if p["direction"] == "Bullish" else "rgba(255,82,82,0.16)"
+    prz_fill = "rgba(0,230,118,0.13)" if p["direction"] == "Bullish" else "rgba(255,82,82,0.13)"
     fig.add_hrect(y0=prz_low, y1=prz_high, fillcolor=prz_fill,
                   line_width=1, line_dash="dash", line_color=color)
-    fig.add_hline(y=d_price, line_color=color, line_width=1.5, line_dash="dash")
-    fig.add_annotation(xref="paper", x=0.99, y=d_price, xanchor="right", yanchor="bottom",
-                       text=f"PRZ {prz_low:.2f} - {prz_high:.2f}", showarrow=False,
-                       font=dict(size=12, color="#FFFFFF", family="Arial Black"),
-                       bgcolor=color, bordercolor="#FFFFFF", borderwidth=1, borderpad=4)
+    fig.add_hline(y=d_price, line_color=color, line_width=1.2, line_dash="dash")
+    level_label(d_price, f"PRZ {prz_low:.2f}-{prz_high:.2f}", color)
 
-    # مستويات الصفقة على الشارت نفسه: وقف وهدفان، كل بخط ولون مختلف
-    for _key, _label, _col in [("stop_loss", "وقف", "#FF9800"),
-                               ("target_1", "هدف1", "#29B6F6"),
-                               ("target_2", "هدف2", "#AB47BC")]:
+    for _key, _label, _col in [("stop_loss", "SL", "#FF9800"),
+                               ("target_1", "TP1", "#29B6F6"),
+                               ("target_2", "TP2", "#AB47BC")]:
         if p.get(_key):
             _lvl = float(p[_key])
-            fig.add_hline(y=_lvl, line_color=_col, line_width=1.5, line_dash="dashdot")
-            fig.add_annotation(xref="paper", x=0.99, y=_lvl, xanchor="right", yanchor="bottom",
-                               text=f"{_label} {_lvl:.2f}", showarrow=False,
-                               font=dict(size=12, color="#FFFFFF", family="Arial Black"),
-                               bgcolor=_col, bordercolor="#FFFFFF", borderwidth=1, borderpad=4)
+            fig.add_hline(y=_lvl, line_color=_col, line_width=1.2, line_dash="dashdot")
+            level_label(_lvl, f"{_label} {_lvl:.2f}", _col)
 
-    # خط السعر الحالي
     if p.get("current"):
         _cur = float(p["current"])
         fig.add_hline(y=_cur, line_color="#FFFFFF", line_width=1, line_dash="dot")
-        fig.add_annotation(xref="paper", x=0.01, y=_cur, xanchor="left", yanchor="bottom",
-                           text=f"السعر {_cur:.2f}", showarrow=False,
-                           font=dict(size=12, color="#0B0E14", family="Arial Black"),
-                           bgcolor="#FFFFFF", borderpad=4)
+        level_label(_cur, f"{_cur:.2f}", "#FFFFFF", font_color="#0B0E14")
 
-    # صندوق معلومات النموذج أعلى يسار الشارت
-    _confirm_icon = "✅ مؤكد" if p.get("confirmed") else "⏳ بانتظار التأكيد"
-    fig.add_annotation(
-        xref="paper", yref="paper", x=0.01, y=0.99, xanchor="left", yanchor="top",
-        text=(f"<b>{p['pattern']} {dir_ar(p['direction'])}</b> · اكتمال {p['completion']}%"
-              f"<br>جودة {p.get('quality', '-')} · {_confirm_icon}"
-              f"<br>{p.get('confirmation', '')}"),
-        showarrow=False, align="left",
-        font=dict(size=12, color="#FFFFFF"),
-        bgcolor="rgba(13,15,22,0.88)", bordercolor=color, borderwidth=1.5, borderpad=7)
-
-    # POC خط خفيف، والنص على اليسار
     if vp.get("poc"):
         fig.add_hline(y=vp["poc"], line_color="#FFD600", line_width=1, line_dash="dot")
-        fig.add_annotation(xref="paper", x=0.01, y=vp["poc"], xanchor="left", yanchor="top",
-                           text=f"POC {vp['poc']}", showarrow=False,
-                           font=dict(size=12, color="#0B0E14", family="Arial Black"),
-                           bgcolor="#FFD600", borderpad=4)
+        level_label(float(vp["poc"]), f"POC {vp['poc']}", "#FFD600", font_color="#0B0E14")
 
-    # نطاق العرض: من قبل X بـ 12 شمعة إلى آخر شمعة، ومحور رأسي مضبوط على النموذج
+    # نطاق العرض: النموذج والمستويات وآخر الشموع، دون أن تضغطه قيعان قديمة بعيدة
     try:
         ix = int(df.index.searchsorted(pts[0][1])) if pts else 0
-        start = max(0, ix - 12)
-        view = df.iloc[start:]
+        start = max(0, ix - 8)
         try:
             _step = df.index.to_series().diff().median()
-            _end = df.index[-1] + _step * 4
+            _end = df.index[-1] + _step * 3
         except Exception:
             _end = df.index[-1]
         fig.update_xaxes(range=[df.index[start], _end])
-        prices = [t[2] for t in pts] + [d_price, float(p["current"])]
-        for _k in ("prz_low", "prz_high", "stop_loss", "target_1", "target_2"):
+        prices = [t[2] for t in pts] + [d_price, float(p["current"]), prz_low, prz_high]
+        for _k in ("stop_loss", "target_1", "target_2"):
             if p.get(_k):
                 prices.append(float(p[_k]))
         if vp.get("poc"):
             prices.append(float(vp["poc"]))
-        lo = min(float(view["Low"].min()), min(prices))
-        hi = max(float(view["High"].max()), max(prices))
-        pad = (hi - lo) * 0.10 if hi > lo else abs(hi) * 0.02
+        recent = df.tail(45)
+        lo = min(float(recent["Low"].min()), min(prices))
+        hi = max(float(recent["High"].max()), max(prices))
+        pad = (hi - lo) * 0.08 if hi > lo else abs(hi) * 0.02
         fig.update_yaxes(range=[lo - pad, hi + pad])
-    except: pass
+    except Exception:
+        pass
 
-    title = (f"{ticker} · {tf_label} · {p['pattern']} {dir_ar(p['direction'])}"
-             f" · اكتمال {p['completion']}% · جودة {p.get('quality', '-')}")
+    title = f"{ticker} · {tf_label} · {p['pattern']} {p['direction']} · {p['completion']}%"
     _base_layout(fig, title, rb)
     return fig
 
@@ -560,6 +539,12 @@ else:
             f'<a href="https://finance.yahoo.com/chart/{sel}" target="_blank" style="display:inline-block;padding:10px 16px;background:#6A1B9A;color:white;text-decoration:none;border-radius:8px;font-weight:bold;margin:4px 6px 12px 0;">📈 Yahoo</a>'
             f'<a href="https://www.tradingview.com/chart/?symbol={sel}" target="_blank" style="display:inline-block;padding:10px 16px;background:#1E88E5;color:white;text-decoration:none;border-radius:8px;font-weight:bold;margin:4px 0 12px 0;">📊 TradingView</a>',
             unsafe_allow_html=True
+        )
+        st.markdown(
+            f"**{draw_pat['pattern']} {dir_ar(draw_pat['direction'])}** · "
+            f"اكتمال {draw_pat['completion']}% · جودة {draw_pat.get('quality', '-')} · "
+            f"{'✅ مؤكد' if draw_pat.get('confirmed') else '⏳ بانتظار التأكيد'} · "
+            f"{draw_pat.get('confirmation', '')}"
         )
         st.plotly_chart(make_chart(df, sel, [draw_pat], vp, chart_tf),
                         use_container_width=True,
