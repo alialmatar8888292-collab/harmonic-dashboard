@@ -31,6 +31,19 @@ PATTERN_DEFS = {
     "5-0":       {"AB_XA": (1.05, 1.70), "BC_AB": (1.50, 2.40), "AD_XA": (0.45, 0.55)},
 }
 
+# نسب مرجعية إضافية للتقييم فقط (لا تلغي أي نموذج أو قاعدة موجودة)
+PATTERN_IDEALS = {
+    "Gartley":   {"AB_XA": 0.618, "BCD": (1.272, 1.618)},
+    "Bat":       {"AB_XA": 0.500, "BCD": (1.618, 2.618)},
+    "AltBat":    {"AB_XA": 0.382, "BCD": (2.000, 3.618)},
+    "Butterfly": {"AB_XA": 0.786, "BCD": (1.618, 2.240)},
+    "Crab":      {"AB_XA": 0.618, "BCD": (2.240, 3.618)},
+    "DeepCrab":  {"AB_XA": 0.886, "BCD": (2.000, 3.618)},
+    "Cypher":    {"AB_XA": 0.618, "BCD": (0.786, 1.414)},
+    "Shark":     {"AB_XA": 0.618, "BCD": (1.618, 2.240)},
+    "5-0":       {"AB_XA": 1.272, "BCD": (1.618, 2.240)},
+}
+
 UP_COLOR, DOWN_COLOR = "#26a69a", "#ef5350"
 BG, GRID, TXT = "#0B0E14", "#1a1f2e", "#d0d4dc"
 
@@ -94,7 +107,67 @@ def ratio_in_range(value, rng):
     return rng[0] <= value <= rng[1]
 
 
-def detect_harmonic_patterns(swings, current_price, lookback=25):
+
+def calc_rsi(df, period=14):
+    """RSI بسيط للتأكيد فقط؛ يعيد None عند نقص البيانات."""
+    try:
+        if df is None or len(df) < period + 2:
+            return None
+        delta = df["Close"].diff()
+        gain = delta.clip(lower=0).rolling(period).mean()
+        loss = (-delta.clip(upper=0)).rolling(period).mean()
+        rs = gain / loss.replace(0, np.nan)
+        rsi = 100 - (100 / (1 + rs))
+        value = float(rsi.iloc[-1])
+        return round(value, 1) if value == value else None
+    except Exception:
+        return None
+
+
+def reversal_confirmation(df, direction):
+    """تأكيد انعكاس من آخر شمعة + RSI، دون إلغاء أي إشارة."""
+    if df is None or len(df) < 3:
+        return False, "لا توجد بيانات كافية", None
+    try:
+        last, prev = df.iloc[-1], df.iloc[-2]
+        rsi = calc_rsi(df)
+        rng = float(last["High"] - last["Low"]) or 1e-8
+        close_pos = float(last["Close"] - last["Low"]) / rng
+        if direction == "Bullish":
+            candle = (last["Close"] > last["Open"] and close_pos >= 0.6) or \
+                     (last["Close"] > prev["Open"] and prev["Close"] < prev["Open"])
+            rsi_ok = rsi is not None and rsi <= 45
+            label = "شمعة صاعدة" if candle else "بانتظار شمعة صاعدة"
+        else:
+            candle = (last["Close"] < last["Open"] and close_pos <= 0.4) or \
+                     (last["Close"] < prev["Open"] and prev["Close"] > prev["Open"])
+            rsi_ok = rsi is not None and rsi >= 55
+            label = "شمعة هابطة" if candle else "بانتظار شمعة هابطة"
+        if rsi is not None:
+            label += f" · RSI {rsi}"
+        return bool(candle and rsi_ok), label, rsi
+    except Exception:
+        return False, "تعذر حساب التأكيد", None
+
+
+def trade_levels(direction, ideal_d, c_price, xa, prz_low, prz_high):
+    """وقف بعد PRZ وهدفان من امتداد CD، مع نسبة العائد للمخاطرة."""
+    cd = abs(ideal_d - c_price)
+    buffer = max(abs(ideal_d) * 0.003, xa * 0.05)
+    if direction == "Bullish":
+        stop = prz_low - buffer
+        tp1 = ideal_d + cd * 0.382
+        tp2 = ideal_d + cd * 0.618
+    else:
+        stop = prz_high + buffer
+        tp1 = ideal_d - cd * 0.382
+        tp2 = ideal_d - cd * 0.618
+    risk = abs(ideal_d - stop)
+    rr = abs(tp2 - ideal_d) / risk if risk > 0 else 0
+    return round(stop, 2), round(tp1, 2), round(tp2, 2), round(rr, 2)
+
+
+def detect_harmonic_patterns(swings, current_price, lookback=25, df=None):
     if len(swings) < 4: return []
     pts = swings[-lookback:]
     results = []
@@ -121,6 +194,31 @@ def detect_harmonic_patterns(swings, current_price, lookback=25):
             if 0.38 <= bc_ab <= 0.90: quality += 8
             if abs(current_price - ideal_d) / XA < 0.04: quality += 15
             quality = min(95, quality)
+            # إضافات تقييمية: منطقة PRZ كاملة، نسب BCD/XAD، التأكيد، ومستويات الصفقة
+            if X["type"] == "L":
+                prz_a = X["price"] + XA * rules["AD_XA"][0]
+                prz_b = X["price"] + XA * rules["AD_XA"][1]
+            else:
+                prz_a = X["price"] - XA * rules["AD_XA"][0]
+                prz_b = X["price"] - XA * rules["AD_XA"][1]
+            prz_low, prz_high = round(min(prz_a, prz_b), 2), round(max(prz_a, prz_b), 2)
+            bcd_ratio = abs(ideal_d - C["price"]) / BC if BC > 1e-8 else 0
+            xad_ratio = abs(ideal_d - X["price"]) / XA if XA > 1e-8 else 0
+            ideal_ref = PATTERN_IDEALS.get(name, {})
+            bcd_ok = ratio_in_range(bcd_ratio, ideal_ref.get("BCD", (0, 99)))
+            closeness = abs(ab_xa - ideal_ref.get("AB_XA", ab_xa))
+            confirmed, confirm_label, rsi_value = reversal_confirmation(df, direction)
+            stop_loss, target_1, target_2, rr_ratio = trade_levels(
+                direction, ideal_d, C["price"], XA, prz_low, prz_high)
+            if bcd_ok:
+                quality += 5
+            if closeness <= 0.03:
+                quality += 5
+            elif closeness <= 0.07:
+                quality += 3
+            if confirmed:
+                quality += 8
+            quality = min(98, quality)
             results.append({
                 "pattern": name, "direction": direction,
                 "X_price": round(X["price"], 2), "A_price": round(A["price"], 2),
@@ -128,7 +226,14 @@ def detect_harmonic_patterns(swings, current_price, lookback=25):
                 "ideal_D": round(ideal_d, 2), "current": round(current_price, 2),
                 "X_time": X["time"], "A_time": A["time"], "B_time": B["time"], "C_time": C["time"],
                 "completion": round(completion, 1), "quality": quality,
-                "prz_dist_pct": round(abs(current_price - ideal_d) / current_price * 100, 2)
+                "prz_dist_pct": round(abs(current_price - ideal_d) / current_price * 100, 2),
+                "prz_low": prz_low, "prz_high": prz_high,
+                "ab_xa": round(ab_xa, 3), "bc_ab": round(bc_ab, 3),
+                "bcd": round(bcd_ratio, 3), "xad": round(xad_ratio, 3),
+                "bcd_ok": bcd_ok, "confirmed": confirmed,
+                "confirmation": confirm_label, "rsi": rsi_value,
+                "stop_loss": stop_loss, "target_1": target_1,
+                "target_2": target_2, "rr": rr_ratio
             })
     results = sorted(results, key=lambda x: (-x["completion"], -x["quality"]))
     unique, seen = [], set()
@@ -277,6 +382,7 @@ with st.sidebar:
     min_comp = st.slider("أقل اكتمال %", 30, 100, 50)
     min_qual = st.slider("أقل جودة", 40, 98, 60)
     max_dist = st.slider("أقصى بعد %", 0.5, 8.0, 5.0)
+    confirmed_only = st.checkbox("إظهار الإشارات المؤكدة فقط", False)
     st.markdown("---")
     st.subheader("🔔 تيليجرام")
     default_token, default_chat = "", ""
@@ -310,10 +416,10 @@ for ticker in tickers:
         current = float(df["Close"].iloc[-1])
         order = 4 if tf_label in ["5m", "15m"] else 3
         swings = detect_swings(df, order)
-        patterns = detect_harmonic_patterns(swings, current)
+        patterns = detect_harmonic_patterns(swings, current, df=df)
         vp = simple_volume_profile(df.tail(120))
         for p in patterns:
-            if p["completion"] >= min_comp and p["quality"] >= min_qual and p["prz_dist_pct"] <= max_dist:
+            if p["completion"] >= min_comp and p["quality"] >= min_qual and p["prz_dist_pct"] <= max_dist and (not confirmed_only or p.get("confirmed")):
                 p["ticker"] = ticker
                 p["timeframe"] = tf_label
                 p["vp_poc"] = vp.get("poc")
@@ -338,6 +444,8 @@ if alert_on and tg_token and tg_chat:
             for s in strong[:8]:
                 e = "🟢" if s["direction"] == "Bullish" else "🔴"
                 msg += f"{e} <b>{s['ticker']}</b> [{s['timeframe']}] {s['pattern']} <b>{dir_ar(s['direction'])}</b>\nاكتمال: <b>{s['completion']}%</b> | PRZ: {s['ideal_D']}\n\n"
+                msg += f"تأكيد: {'✅' if s.get('confirmed') else '⏳'} {s.get('confirmation', '')}\n"
+                msg += f"وقف: {s.get('stop_loss')} | هدف1: {s.get('target_1')} | هدف2: {s.get('target_2')} | R:R {s.get('rr')}\n\n"
             if send_telegram(tg_token, tg_chat, msg):
                 st.session_state.last_alert_fp = fp
                 st.success(f"✅ تم إرسال تنبيه واحد ({len(strong)} إشارة)")
@@ -354,8 +462,25 @@ else:
     st.dataframe(pd.DataFrame([{
         "الرمز": s["ticker"], "الفاصل": s["timeframe"], "النموذج": s["pattern"],
         "الاتجاه": dir_ar(s["direction"]), "اكتمال%": s["completion"], "الجودة": s["quality"],
-        "PRZ": s["ideal_D"], "السعر": s["current"], "بعد%": s["prz_dist_pct"]
+        "PRZ": s["ideal_D"], "السعر": s["current"], "بعد%": s["prz_dist_pct"],
+        "منطقة PRZ": f"{s.get('prz_low')} - {s.get('prz_high')}",
+        "تأكيد": "✅" if s.get("confirmed") else "⏳",
+        "RSI": s.get("rsi"), "وقف": s.get("stop_loss"),
+        "هدف1": s.get("target_1"), "هدف2": s.get("target_2"), "R:R": s.get("rr"),
+        "BCD": s.get("bcd"), "XAD": s.get("xad")
     } for s in all_signals]), use_container_width=True, height=320)
+
+    # تنزيل سجل الإشارات لمتابعة النتائج لاحقاً
+    _log_cols = ["ticker", "timeframe", "pattern", "direction", "completion",
+                 "quality", "ideal_D", "prz_low", "prz_high", "current",
+                 "confirmed", "confirmation", "rsi", "stop_loss",
+                 "target_1", "target_2", "rr", "ab_xa", "bc_ab", "bcd", "xad"]
+    st.download_button(
+        "⬇️ تنزيل سجل الإشارات CSV",
+        pd.DataFrame(all_signals)[[c for c in _log_cols if c in pd.DataFrame(all_signals).columns]].to_csv(index=False).encode("utf-8-sig"),
+        file_name=f"harmonic_signals_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+        mime="text/csv",
+    )
 
     st.subheader("📊 الشارت")
     sel = st.selectbox("اختر الرمز", sorted(set(s["ticker"] for s in all_signals)))
@@ -392,3 +517,10 @@ else:
             {"النقطة": "D (PRZ)", "السعر": draw_pat["ideal_D"]},
         ]
         st.table(pd.DataFrame(rows))
+        st.markdown(
+            f"**منطقة PRZ:** {draw_pat.get('prz_low')} - {draw_pat.get('prz_high')} · "
+            f"**التأكيد:** {'✅' if draw_pat.get('confirmed') else '⏳'} {draw_pat.get('confirmation', '')} · "
+            f"**الوقف:** {draw_pat.get('stop_loss')} · "
+            f"**هدف1:** {draw_pat.get('target_1')} · **هدف2:** {draw_pat.get('target_2')} · "
+            f"**R:R:** {draw_pat.get('rr')}"
+        )
