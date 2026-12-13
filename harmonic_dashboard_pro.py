@@ -431,7 +431,7 @@ with st.sidebar:
     tg_token = st.text_input("Bot Token", value=default_token, type="password")
     tg_chat = st.text_input("Chat ID", value=default_chat)
     alert_th = st.slider("تنبيه ≥", 50, 100, 75)
-    alert_on = st.checkbox("تفعيل التنبيهات", True)
+    alert_on = st.checkbox("تفعيل تنبيهات Telegram من الداش بورد", False)
     force_alert = st.checkbox("إرسال تنبيه حتى لو مكرر (تجربة)", False)
     if st.button("🔄 مسح الآن", type="primary", use_container_width=True):
         st.cache_data.clear()
